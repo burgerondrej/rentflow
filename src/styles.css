@@ -176,10 +176,12 @@ body { margin: 0; font-family: 'DM Sans', 'Inter', -apple-system, sans-serif; ba
 .btn-tone-amber { background: var(--tone-amber-bg); color: var(--tone-amber-text); border-color: var(--tone-amber-border); }
 .btn-tone-red   { background: var(--tone-red-bg);   color: var(--tone-red-text);   border-color: var(--tone-red-border); }
 .btn-tone-blue  { background: var(--tone-blue-bg);  color: var(--tone-blue-text);  border-color: var(--tone-blue-border); }
+.btn-tone-violet { background: var(--tone-violet-bg); color: var(--tone-violet-text); border-color: var(--tone-violet-border); }
 .btn-tone-green:hover { background: var(--tone-green-soft); border-color: var(--tone-green-text); }
 .btn-tone-amber:hover { background: var(--tone-amber-soft); border-color: var(--tone-amber-text); }
 .btn-tone-red:hover   { background: var(--tone-red-soft);   border-color: var(--tone-red-text); }
 .btn-tone-blue:hover  { background: var(--tone-blue-soft);  border-color: var(--tone-blue-text); }
+.btn-tone-violet:hover { background: var(--tone-violet-soft); border-color: var(--tone-violet-text); }
 
 /* Badges */
 .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; display: inline-flex; white-space: nowrap; }

@@ -1059,6 +1059,12 @@ pub fn save_cauce_settlement(settlement: CauceSettlement, user: String, state: S
     let db = db!(state);
     let out = db.save_cauce_settlement(&settlement)?;
     let label = contract_label(&db, &settlement.contract_id).unwrap_or_else(|| settlement.contract_id.clone());
+    if let Some(to) = settlement.transferred_to.as_deref().filter(|t| !t.is_empty()) {
+        let target = contract_label(&db, to).unwrap_or_else(|| "?".to_string());
+        db.add_log(&user, "Úprava", "Kauce", &format!("Kauce převedena na {}{} | {}",
+            target, settlement.date.as_deref().map(|d| format!(", {}", d)).unwrap_or_default(), label))?;
+        return Ok(out);
+    }
     db.add_log(&user, "Úprava", "Kauce", &format!("Kauce vypořádána: vráceno {} Kč, započteno {} Kč{} | {}",
         fmt_kc(settlement.returned), fmt_kc(settlement.offset_amount),
         settlement.date.as_deref().map(|d| format!(", {}", d)).unwrap_or_default(), label))?;
@@ -1071,6 +1077,56 @@ pub fn delete_cauce_settlement(contract_id: String, user: String, state: State<A
     db.delete_cauce_settlement(&contract_id)?;
     let label = contract_label(&db, &contract_id).unwrap_or_else(|| contract_id.clone());
     db.add_log(&user, "Smazání", "Kauce", &format!("Zrušeno vypořádání kauce | {}", label))?;
+    Ok(())
+}
+
+// ─────────────────────────────────────────
+// DODATKY SKUPIN PROSTORŮ (v1.6.3)
+// ─────────────────────────────────────────
+#[tauri::command]
+pub fn get_group_amendments(state: State<AppState>) -> std::result::Result<Vec<GroupAmendment>, AppError> {
+    db!(state).get_group_amendments()
+}
+
+/// Popis do historie: skupina "název" – nájemce, u smlouvy mimo skupinu „předmět – nájemce“ (první prostor po dodatku)
+fn group_amendment_label(db: &crate::db::Database, g: &GroupAmendment) -> String {
+    let tenant = tenant_name(db, &g.tenant_id);
+    if !g.group_label.is_empty() { return format!("skupina \"{}\" – {}", g.group_label, tenant); }
+    let unit = serde_json::from_str::<serde_json::Value>(&g.changes).ok()
+        .and_then(|v| v.get("after").and_then(|a| a.get(0)).and_then(|x| x.get("unit")).and_then(|u| u.as_str()).map(|u| u.to_string()));
+    match unit { Some(u) => format!("{} – {}", u, tenant), None => tenant }
+}
+
+fn group_amendment_title(g: &GroupAmendment) -> String {
+    if g.number.trim().is_empty() { "Dodatek".to_string() } else { format!("Dodatek č. {}", g.number.trim()) }
+}
+
+#[tauri::command]
+pub fn add_group_amendment(amendment: GroupAmendment, user: String, state: State<AppState>) -> std::result::Result<GroupAmendment, AppError> {
+    let db = db!(state);
+    let out = db.add_group_amendment(&amendment, &user)?;
+    db.add_log(&user, "Přidání", "Smlouvy", &format!("{} ke smlouvě od {} | {}", group_amendment_title(&amendment), amendment.effective_from, group_amendment_label(&db, &amendment)))?;
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn update_group_amendment(amendment: GroupAmendment, user: String, state: State<AppState>) -> std::result::Result<Option<GroupAmendment>, AppError> {
+    let db = db!(state);
+    let out = db.update_group_amendment(&amendment)?;
+    if let Some(g) = &out {
+        db.add_log(&user, "Úprava", "Smlouvy", &format!("Upraven záznam: {} ke smlouvě | {}", group_amendment_title(g), group_amendment_label(&db, g)))?;
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn delete_group_amendment(id: String, user: String, state: State<AppState>) -> std::result::Result<(), AppError> {
+    let db = db!(state);
+    let old = db.get_group_amendments().ok().and_then(|v| v.into_iter().find(|g| g.id == id));
+    db.delete_group_amendment(&id)?;
+    if let Some(g) = old {
+        db.add_log(&user, "Smazání", "Smlouvy", &format!("Smazán záznam: {} ke smlouvě (smlouvy beze změny) | {}", group_amendment_title(&g), group_amendment_label(&db, &g)))?;
+    }
     Ok(())
 }
 

@@ -385,6 +385,40 @@ pub struct CauceSettlement {
     pub note: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub transferred_to: Option<String>, // v1.6.3: kauce převedena dodatkem na jinou smlouvu skupiny (id smlouvy)
+}
+
+/// Dodatek k nájemní smlouvě nad skupinou prostorů (v1.6.3) – přidání / odebrání / výměna prostorů,
+/// změna nájmu, záloh a kauce. Smlouvy a dodatky jednotlivých prostorů se zakládají běžně;
+/// tady je jen záznam pro historii („Vývoj nájemní smlouvy“). changes = JSON (zpracovává jen frontend).
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupAmendment {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub group_label: String,   // '' = smlouva mimo skupinu (jeden prostor)
+    #[serde(default)]
+    pub tenant_id: String,
+    #[serde(default)]
+    pub number: String,        // číslo dodatku podle papírové smlouvy (vyplňuje uživatel)
+    #[serde(default)]
+    pub signed_date: String,   // "D. M. RRRR" nebo ''
+    #[serde(default)]
+    pub effective_from: String, // "D. M. RRRR"
+    #[serde(default)]
+    pub cauce_before: f64,
+    #[serde(default)]
+    pub cauce_after: f64,
+    #[serde(default)]
+    pub changes: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub user_name: Option<String>,
 }
 
 /// Poznámka k dlužníkovi – jedna na nájemce v rámci firmy (firmy striktně oddělené).

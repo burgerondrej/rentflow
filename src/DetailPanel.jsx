@@ -4,6 +4,7 @@ import { NotesSection, notesOf } from './NotesUI.jsx'
 import { currentTerm, getEffectiveValuesToday, getCurrentAssetContract, currentAssetContracts, ASSET_TYPES, assetTypeOfSection, getMonthRent, getPeriodMonthKeys, firmOf, firmColors, tenantRentsByFirm, contractSubject, isContractBillable, isContractInMonth, isContractOccupying, assetTypeStyle, parseDate, overdueDays, tenantSaldo, depositMonths, getLastPayDate, setLastPayDate, todayIso, contractMonthStatus, groupMonthStatus, getMonthDeposits, PERIOD_LEN, DUE_PREPAID, dueDateFor, tenantPaymentDiscipline, getEffectiveValuesAt, tenancySince, rentIncreaseLock, contractDebt, contractVatPayer, contractShowsVat, CONTRACT_ONLY_TYPES, assetFreeSince } from './utils.js'
 import ConfirmDialog from './ConfirmDialog.jsx'
 import RenewContractsDialog from './RenewContractsDialog.jsx'
+import { GroupAmendmentDialog, GroupAmendmentHistory, amendmentsForContract, tenantAmendmentGroups } from './GroupAmendmentUI.jsx'
 import ChangeTenantDialog from './ChangeTenantDialog.jsx'
 import ContractHistory from './ContractHistory.jsx'
 import DialogShell, { isDialogOpen } from './DialogShell.jsx'
@@ -42,7 +43,7 @@ const TYPE_META = {
 const DETAIL_TAB_ORDER = ['overview', 'contracts', 'payments', 'amendments', 'docs', 'history']
 
 export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, initialTab, onTabChange, backLabel, morphCloseReady }) {
-  const { tenants = [], assets = [], contracts = [], documents = [], payments = [], updateTenant, updateAsset, moveAsset, confirmAction, updateContract, addDocument, deleteDocument, addPayment, deletePayment, removePayments, cauceSettlements = [], saveCauceSettlement, meterReadings = [], addMeterReading, deleteMeterReading, debtNotes = [], notes = [], deleteTenant, deleteAsset, deleteContract, archiveTenant, archiveAsset, archiveContract, addAsset, addAmendment, updateAmendment, deleteAmendment, isReadOnly, subjectData = [], subjects = [], subjectGroups = [], billingGroups = [], firms = [], getFirm, theme, groupLabelConflict, parkingBillingOptions = [], adsBillingOptions = [], showToast, floorPlans = [] } = useApp()
+  const { tenants = [], assets = [], contracts = [], documents = [], payments = [], updateTenant, updateAsset, moveAsset, confirmAction, updateContract, addDocument, deleteDocument, addPayment, deletePayment, removePayments, cauceSettlements = [], saveCauceSettlement, meterReadings = [], addMeterReading, deleteMeterReading, debtNotes = [], notes = [], deleteTenant, deleteAsset, deleteContract, archiveTenant, archiveAsset, archiveContract, addAsset, addAmendment, updateAmendment, deleteAmendment, isReadOnly, subjectData = [], subjects = [], subjectGroups = [], billingGroups = [], firms = [], getFirm, theme, groupLabelConflict, parkingBillingOptions = [], adsBillingOptions = [], showToast, floorPlans = [], groupAmendments = [] } = useApp()
 
   const SEP = ' – '
   const PREDEFINED_TAGS = [
@@ -98,6 +99,7 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
   const [noteFor, setNoteFor] = useState(null) // { tenantId, firm, tenantName } – poznámka k dlužníkovi
   const [cauceFor, setCauceFor] = useState(null) // smlouva – dialog vypořádání kauce
   const [renewFor, setRenewFor] = useState(null) // smlouva, ze které se zakládají navazující smlouvy
+  const [amendFor, setAmendFor] = useState(null) // dodatek ke smlouvě nad skupinou prostorů (v1.6.3)
   const [changeFor, setChangeFor] = useState(null) // smlouva, u které se mění nájemce (předávka předmětu)
   const [saldoPay, setSaldoPay] = useState(null) // { it, amount, date, note } – úhrada dlužného měsíce ze salda
   const [closing, setClosing] = useState(false)
@@ -932,6 +934,9 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
           </div>
         )}
         <TenantTimeline tenantId={id} onOpen={onOpen} />
+        {tenantAmendmentGroups(id, groupAmendments, contracts).map(({ contract: gc, records }) => (
+          <GroupAmendmentHistory key={gc.id} contract={gc} records={records} onOpen={onOpen} onNew={(base) => setAmendFor(base)} />
+        ))}
         {t.tags && t.tags.length > 0 && (
           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 16 }}>
             {t.tags.map(tag => <span key={tag} className="badge" style={{ background: 'var(--accent-light)', color: 'var(--accent)' }}>{tag}</span>)}
@@ -3009,7 +3014,7 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
                   const ci = cauceInfo(c, contracts, cauceSettlements)
                   const st = ci?.settlement
                   const label = !ci ? '' : ci.status === 'held' ? 'drží se' : ci.status === 'toReturn' ? 'k vrácení'
-                    : ci.status === 'transferred' ? 'převedena na navazující smlouvu'
+                    : ci.status === 'transferred' ? (st?.transferredTo ? `převedena na ${assets.find(x => x.id === ci.successor?.assetId)?.unit || 'jiný prostor'} (dodatek)` : 'převedena na navazující smlouvu')
                     : `vypořádáno – vráceno ${fmtKc(st.returned)}${st.offsetAmount > 0 ? `, započteno ${fmtKc(st.offsetAmount)}` : ''}`
                   const tone = ci?.status === 'toReturn' ? 'amber' : ci?.status === 'settled' ? 'green' : 'gray'
                   return (
@@ -3173,6 +3178,9 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
 
         {/* Stavy měřidel – jen residential + commercial */}
         {(a?.type === 'residential' || a?.type === 'commercial') && <MeterReadings contract={c} />}
+
+        {/* Vývoj nájemní smlouvy – dodatky nad skupinou prostorů (v1.6.3) */}
+        <GroupAmendmentHistory contract={c} records={amendmentsForContract(c, groupAmendments, contracts)} onOpen={onOpen} onNew={(base) => setAmendFor(base)} />
 
         {/* Poznámky ke smlouvě – všechny typy: záznamy s datem + 📌 staré pole „Poznámky ke smlouvě“ */}
         <NotesSection entityType="contract" entityId={c.id}
@@ -3405,6 +3413,16 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
               onClick={() => setRenewFor(c)}
             >
               🔁 Navazující smlouva
+            </button>
+          )}
+          {c.status === 'active' && (
+            <button
+              className="btn btn-sm btn-tone-violet"
+              style={{ flex: 1 }}
+              title="Přidat / odebrat / vyměnit prostory, změnit nájem, zálohy nebo kauci"
+              onClick={() => setAmendFor(c)}
+            >
+              📑 Dodatek ke smlouvě
             </button>
           )}
           {c.status === 'active' && (
@@ -3655,6 +3673,9 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
         <ChangeTenantDialog contract={changeFor} onClose={() => setChangeFor(null)} onDone={() => { setChangeFor(null); onClose() }} />
       )}
       {editDoc && <DocumentEditDialog doc={editDoc} onClose={() => setEditDoc(null)} />}
+      {amendFor && (
+        <GroupAmendmentDialog contract={amendFor} onClose={() => setAmendFor(null)} onDone={() => setAmendFor(null)} />
+      )}
       {renewFor && (
         <RenewContractsDialog contract={renewFor} onClose={() => setRenewFor(null)} onDone={() => { setRenewFor(null); onClose() }} />
       )}

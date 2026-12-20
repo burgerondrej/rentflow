@@ -419,6 +419,20 @@ impl Database {
                 name        TEXT NOT NULL,
                 created_at  TEXT
             );
+            CREATE TABLE IF NOT EXISTS group_amendments (
+                id             TEXT PRIMARY KEY,
+                group_label    TEXT NOT NULL DEFAULT '',
+                tenant_id      TEXT NOT NULL DEFAULT '',
+                number         TEXT NOT NULL DEFAULT '',
+                signed_date    TEXT NOT NULL DEFAULT '',
+                effective_from TEXT NOT NULL DEFAULT '',
+                cauce_before   REAL NOT NULL DEFAULT 0,
+                cauce_after    REAL NOT NULL DEFAULT 0,
+                changes        TEXT NOT NULL DEFAULT '{}',
+                note           TEXT NOT NULL DEFAULT '',
+                created_at     TEXT NOT NULL DEFAULT '',
+                user_name      TEXT
+            );
             CREATE TABLE IF NOT EXISTS app_prefs (
                 key         TEXT PRIMARY KEY,
                 value       TEXT,
@@ -454,6 +468,8 @@ impl Database {
         let _ = self.conn.execute("ALTER TABLE meter_readings ADD COLUMN cooling REAL", []);
         let _ = self.conn.execute("ALTER TABLE meter_readings ADD COLUMN heat_unit TEXT", []);
         let _ = self.conn.execute("ALTER TABLE meter_readings ADD COLUMN cooling_unit TEXT", []);
+        // v1.6.3 — kauce převedená dodatkem skupiny na jinou smlouvu (cauce_settlements.transferred_to)
+        let _ = self.conn.execute("ALTER TABLE cauce_settlements ADD COLUMN transferred_to TEXT", []);
         // v1.4.1 — byty a ubytovací jednotky se platí předem (říjen do 15. 9.); jednorázově (user_version),
         // aby se pozdější ruční změna splatnosti nepřepsala
         let ver: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -1483,10 +1499,10 @@ impl Database {
     // KAUCE – vypořádání
     // ─────────────────────────────────────────
     pub fn get_cauce_settlements(&self) -> Result<Vec<CauceSettlement>> {
-        let mut stmt = self.conn.prepare("SELECT contract_id, date, returned, offset_amount, note, updated_at FROM cauce_settlements")?;
+        let mut stmt = self.conn.prepare("SELECT contract_id, date, returned, offset_amount, note, updated_at, transferred_to FROM cauce_settlements")?;
         let items = stmt.query_map([], |r| Ok(CauceSettlement {
             contract_id: r.get(0)?, date: r.get(1)?, returned: r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
-            offset_amount: r.get::<_, Option<f64>>(3)?.unwrap_or(0.0), note: r.get(4)?, updated_at: r.get(5)?,
+            offset_amount: r.get::<_, Option<f64>>(3)?.unwrap_or(0.0), note: r.get(4)?, updated_at: r.get(5)?, transferred_to: r.get(6)?,
         }))?.collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(items)
     }
@@ -1494,9 +1510,9 @@ impl Database {
     pub fn save_cauce_settlement(&self, s: &CauceSettlement) -> Result<CauceSettlement> {
         let now = Self::now_cs();
         self.conn.execute(
-            "INSERT INTO cauce_settlements (contract_id, date, returned, offset_amount, note, updated_at) VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(contract_id) DO UPDATE SET date=excluded.date, returned=excluded.returned, offset_amount=excluded.offset_amount, note=excluded.note, updated_at=excluded.updated_at",
-            params![s.contract_id, s.date, s.returned, s.offset_amount, s.note, now],
+            "INSERT INTO cauce_settlements (contract_id, date, returned, offset_amount, note, updated_at, transferred_to) VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(contract_id) DO UPDATE SET date=excluded.date, returned=excluded.returned, offset_amount=excluded.offset_amount, note=excluded.note, updated_at=excluded.updated_at, transferred_to=excluded.transferred_to",
+            params![s.contract_id, s.date, s.returned, s.offset_amount, s.note, now, s.transferred_to],
         )?;
         let mut out = s.clone();
         out.updated_at = Some(now);
@@ -1505,6 +1521,43 @@ impl Database {
 
     pub fn delete_cauce_settlement(&self, contract_id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM cauce_settlements WHERE contract_id=?1", params![contract_id])?;
+        Ok(())
+    }
+
+    // ─────────────────────────────────────────
+    // DODATKY SKUPIN PROSTORŮ (v1.6.3) – jen záznam pro historii
+    // ─────────────────────────────────────────
+    pub fn get_group_amendments(&self) -> Result<Vec<GroupAmendment>> {
+        let mut stmt = self.conn.prepare("SELECT id, group_label, tenant_id, number, signed_date, effective_from, cauce_before, cauce_after, changes, note, created_at, user_name FROM group_amendments ORDER BY created_at")?;
+        let items = stmt.query_map([], |r| Ok(GroupAmendment {
+            id: r.get(0)?, group_label: r.get(1)?, tenant_id: r.get(2)?, number: r.get(3)?, signed_date: r.get(4)?, effective_from: r.get(5)?,
+            cauce_before: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0), cauce_after: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+            changes: r.get(8)?, note: r.get(9)?, created_at: r.get(10)?, user_name: r.get(11)?,
+        }))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    pub fn add_group_amendment(&self, g: &GroupAmendment, user: &str) -> Result<GroupAmendment> {
+        let id = Self::new_id();
+        let created = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.conn.execute(
+            "INSERT INTO group_amendments (id, group_label, tenant_id, number, signed_date, effective_from, cauce_before, cauce_after, changes, note, created_at, user_name)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![id, g.group_label, g.tenant_id, g.number, g.signed_date, g.effective_from, g.cauce_before, g.cauce_after, g.changes, g.note, created, user],
+        )?;
+        let mut out = g.clone();
+        out.id = id; out.created_at = created; out.user_name = Some(user.to_string());
+        Ok(out)
+    }
+
+    /// Úprava jen údajů záznamu (číslo, podpis, poznámka) – smlouvy a dodatky prostorů se nemění.
+    pub fn update_group_amendment(&self, g: &GroupAmendment) -> Result<Option<GroupAmendment>> {
+        self.conn.execute("UPDATE group_amendments SET number=?1, signed_date=?2, note=?3 WHERE id=?4", params![g.number, g.signed_date, g.note, g.id])?;
+        Ok(self.get_group_amendments()?.into_iter().find(|x| x.id == g.id))
+    }
+
+    pub fn delete_group_amendment(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM group_amendments WHERE id=?1", params![id])?;
         Ok(())
     }
 

@@ -13,12 +13,15 @@ export const fmtKc = (v) => `${Math.round(Number(v) || 0).toLocaleString('cs-CZ'
 /**
  * Stav kauce smlouvy: null (bez kauce) | { status, amount, settlement?, successor? }
  * status: 'held' (platná smlouva) | 'toReturn' (ukončená, nevypořádaná) | 'transferred' (převedena na navazující smlouvu
- * téhož nájemce – kauce se při prodloužení kopíruje) | 'settled' (vypořádaná).
+ * téhož nájemce – kauce se při prodloužení kopíruje; nebo dodatkem ke smlouvě na jiný prostor skupiny – settlement.transferredTo)
+ * | 'settled' (vypořádaná).
  */
 export function cauceInfo(c, contracts = [], settlements = []) {
   const amount = Number(c?.cauce) || 0
   if (amount <= 0) return null
   const settlement = settlements.find(s => s.contractId === c.id)
+  // v1.6.3: kauce převedená dodatkem ke smlouvě na jiný prostor téže nájemní smlouvy (skupiny)
+  if (settlement?.transferredTo) return { status: 'transferred', amount, settlement, successor: contracts.find(o => o.id === settlement.transferredTo) || null }
   if (settlement) return { status: 'settled', amount, settlement }
   if (isContractOccupying(c)) return { status: 'held', amount }
   const st = parseDate(c.start)?.getTime() ?? -Infinity

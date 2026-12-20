@@ -3,7 +3,7 @@ import ConfirmDialog from './ConfirmDialog.jsx'
 import { flushSync } from 'react-dom'
 import { notePaid } from './StatusUI.jsx'
 import { prefersReducedMotion } from './UI.jsx'
-import { parseDate, toCzDate, getEffectiveValuesToday, firmOf, contractSubject, isContractOccupying, hasSuccessor, tenancySince } from './utils.js'
+import { parseDate, toCzDate, getEffectiveValuesToday, getEffectiveValuesAt, firmOf, contractSubject, isContractOccupying, hasSuccessor, tenancySince } from './utils.js'
 
 const AppContext = createContext()
 
@@ -42,6 +42,7 @@ export function AppProvider({ children }) {
   const [debtNotes, setDebtNotes] = useState([])               // poznámky k dlužníkům (nájemce + firma)
   const [noteSections, setNoteSections] = useState([])         // vlastní sekce poznámek (pod firmou / budovou / sekcí)
   const [notes, setNotes] = useState([])                       // poznámky (záznamy s datem) ke smlouvám a nájemcům
+  const [groupAmendments, setGroupAmendments] = useState([])   // dodatky k nájemní smlouvě nad skupinou prostorů (historie)
   const [meterReadings, setMeterReadings] = useState([])       // stavy měřidel ke smlouvám
   const [subjectData, setSubjectData] = useState([])
   const [mainObjects, setMainObjects] = useState([])
@@ -156,6 +157,7 @@ export function AppProvider({ children }) {
           invoke('get_floor_plans').catch(() => []),
         ])
         if (fp) setFloorPlans(fp)
+        invoke('get_group_amendments').then(g => { if (Array.isArray(g)) setGroupAmendments(g) }).catch(() => {})
         invoke('get_notes').then(n => { if (Array.isArray(n)) setNotes(n) }).catch(() => {})
         invoke('get_note_sections').then(n => { if (Array.isArray(n)) setNoteSections(n) }).catch(() => {})
         // Pořadí smluv z DB; při prvním spuštění převzít dosavadní pořadí z tohoto počítače (localStorage)
@@ -597,6 +599,201 @@ export function AppProvider({ children }) {
       try { const fresh = await invoke('get_contracts'); if (fresh) setContracts(fresh) } catch { /* ignore */ }
       return false
     }
+  }
+
+  // ─────────────────────────────────────────
+  // DODATEK KE SMLOUVĚ NAD SKUPINOU PROSTORŮ (v1.6.3)
+  // plan = { base, groupLabel, createGroup, number, signedDate (CZ), effective: Date,
+  //          kept: [{ contract, rent, deposit, depositWater, flatFee }], removed: [contract],
+  //          added: [{ asset, rent, deposit, depositWater, flatFee }], cauceAfter, note, doc: { relatedId, ext, name } | null }
+  // Pořadí: záloha → odebrané prostory skončí den před účinností → změny hodnot = dodatky smluv
+  // (smlouva mimo skupinu se při založení skupiny ukončí a naváže novou smlouvou ve skupině – kvůli historii plateb)
+  // → přidané prostory = nové smlouvy ve skupině → kauce (převod z odebraných) → dokument → záznam do historie.
+  // ─────────────────────────────────────────
+  const applyGroupAmendment = async (plan) => {
+    if (guardWrite()) return false
+    const { base, createGroup, number, signedDate, effective, kept, removed, added, cauceAfter, note, doc } = plan
+    const groupLabel = (plan.groupLabel || '').trim()
+    const num = String(number || '').trim()
+    const title = num ? `Dodatek č. ${num}` : 'Dodatek'
+    try {
+      await invoke('create_backup')
+      const effCz = toCzDate(effective)
+      const dayBefore = new Date(effective.getFullYear(), effective.getMonth(), effective.getDate() - 1)
+      const dayBeforeCz = toCzDate(dayBefore)
+      const assetOf = (c) => assets.find(a => a.id === c.assetId)
+      const sizeOf = (a) => Number(String(a?.size || '').replace(',', '.').replace(/[^\d.]/g, '')) || 0
+      const evAt = (c) => getEffectiveValuesAt(c, effective)
+      const snap = (c, v, a = assetOf(c)) => ({ id: c.id, assetId: c.assetId, unit: a?.unit || '?', size: sizeOf(a),
+        rent: Number(v.rent) || 0, deposit: Number(v.deposit) || 0, depositWater: Number(v.depositWater) || 0, flatFee: Number(v.flatFee) || 0 })
+      const before = [...kept.map(k => k.contract), ...removed].map(c => snap(c, evAt(c)))
+      const cauceBefore = [...kept.map(k => k.contract), ...removed].reduce((s, c) => s + (Number(c.cauce) || 0), 0)
+      const endOld = (c) => { const oe = parseDate(c.end); return (!oe || oe > dayBefore) ? dayBeforeCz : c.end }
+
+      // 1) Odebrané prostory – smlouva skončí den před účinností
+      for (const c of removed) {
+        await invoke('update_contract', { id: c.id, contract: { ...c, status: 'archived', end: endOld(c) }, user: currentUser })
+      }
+
+      // 2) Ponechané prostory
+      const after = [] // { contract (aktuální podoba), values, kind }
+      const changedIds = []
+      let groupCreatedFrom = null
+      for (const k of kept) {
+        const c = k.contract
+        const ev = evAt(c)
+        const nv = { rent: Number(k.rent) || 0, deposit: Number(k.deposit) || 0, depositWater: Number(k.depositWater) || 0, flatFee: Number(k.flatFee) || 0 }
+        const diff = (f) => Math.round(nv[f] * 100) !== Math.round((Number(ev[f]) || 0) * 100)
+        const changed = ['rent', 'deposit', 'depositWater', 'flatFee'].some(diff)
+        if (createGroup && !c.groupLabel) {
+          // smlouva mimo skupinu → ukončit a navázat novou smlouvou ve skupině (dřívější platby zůstanou u staré smlouvy)
+          await invoke('update_contract', { id: c.id, contract: { ...c, status: 'archived', end: dayBeforeCz }, user: currentUser })
+          const created = await invoke('add_contract', { contract: {
+            ...c, id: '', status: 'active', start: effCz, groupLabel,
+            tenancySince: tenancySince(c, contracts) || c.start || effCz,
+            rent: nv.rent, deposit: nv.deposit, depositWater: nv.depositWater, flatFee: nv.flatFee, parking: Number(ev.parking) || 0,
+            rentTotal: 0, amendments: [], addenda: [], energySettlements: [],
+          }, user: currentUser })
+          groupCreatedFrom = c.id
+          after.push({ contract: created, values: nv, kind: 'continued', from: c.id })
+          changedIds.push(created.id)
+        } else {
+          if (changed) {
+            await invoke('add_amendment', { amendment: {
+              id: '', contractId: c.id, effectiveFrom: effCz,
+              rent: diff('rent') ? nv.rent : null, deposit: diff('deposit') ? nv.deposit : null,
+              depositWater: diff('depositWater') ? nv.depositWater : null, flatFee: diff('flatFee') ? nv.flatFee : null,
+              parking: null, note: `${title} ke smlouvě${groupLabel ? ` (skupina „${groupLabel}“)` : ''}`,
+            }, user: currentUser })
+            changedIds.push(c.id)
+          }
+          after.push({ contract: c, values: nv, kind: changed ? 'changed' : 'kept' })
+        }
+      }
+
+      // 3) Přidané prostory – nová smlouva ve skupině (nastavení podle výchozí smlouvy)
+      const tpl = after[0]?.contract || base
+      const tplType = assetOf(tpl)?.type
+      const keptCauce = after.reduce((s, x) => s + (Number(x.contract.cauce) || 0), 0)
+      const target = Math.max(0, Number(cauceAfter) || 0)
+      const delta = target - keptCauce
+      const addedIds = []
+      for (let i = 0; i < added.length; i++) {
+        const ad = added[i]
+        const nv = { rent: Number(ad.rent) || 0, deposit: Number(ad.deposit) || 0, depositWater: Number(ad.depositWater) || 0, flatFee: Number(ad.flatFee) || 0 }
+        const created = await invoke('add_contract', { contract: {
+          tenantId: base.tenantId, assetId: ad.asset.id, id: '', status: 'active',
+          start: effCz, end: tpl.end || '', tenancySince: effCz,
+          rent: nv.rent, deposit: nv.deposit, depositWater: nv.depositWater, flatFee: nv.flatFee, parking: 0,
+          cauce: i === 0 && delta > 0 ? delta : 0,
+          dueDay: tpl.dueDay || '', terminationMonths: tpl.terminationMonths, renewalMethod: tpl.renewalMethod || '',
+          valorizationEnabled: tpl.valorizationEnabled ?? null, valorizationDate: '', invoiceDue: tpl.invoiceDue || '',
+          contractVersion: tpl.contractVersion || '', paymentFrequency: tpl.paymentFrequency || 'Měsíčně',
+          billingSubject: ad.asset.type === tplType ? (tpl.billingSubject || '') : '', vatExempt: tpl.vatExempt,
+          groupLabel, autoRenewalType: tpl.autoRenewalType || '', calendarYearBilling: tpl.calendarYearBilling || false,
+          contractNotes: '', amendments: [], addenda: [], energySettlements: [], rentTotal: 0,
+        }, user: currentUser })
+        await invoke('update_asset', { id: ad.asset.id, asset: { ...ad.asset, status: 'occupied' }, user: currentUser })
+        after.push({ contract: created, values: nv, kind: 'added' })
+        addedIds.push(created.id)
+      }
+
+      // 4) Kauce celé smlouvy: převod z odebraných prostorů + případná změna výše (nese ji první přidaný, jinak první ponechaný prostor)
+      const carrier = added.length ? after.find(x => x.kind === 'added')?.contract : after[0]?.contract
+      if (delta > 0 && !added.length && carrier) {
+        await invoke('update_contract', { id: carrier.id, contract: { ...carrier, cauce: (Number(carrier.cauce) || 0) + delta }, user: currentUser })
+      } else if (delta < 0) {
+        // snížení kauce – postupně u ponechaných prostorů
+        let rest = -delta
+        for (const x of after) {
+          if (rest <= 0 || x.kind === 'added') continue
+          const cur = Number(x.contract.cauce) || 0
+          if (cur <= 0) continue
+          const cut = Math.min(cur, rest)
+          rest -= cut
+          await invoke('update_contract', { id: x.contract.id, contract: { ...x.contract, cauce: cur - cut }, user: currentUser })
+        }
+      }
+      if (carrier) {
+        for (const c of removed) {
+          if ((Number(c.cauce) || 0) <= 0) continue
+          await invoke('save_cauce_settlement', { settlement: { contractId: c.id, date: dayBeforeCz, returned: 0, offsetAmount: 0,
+            note: `Převedeno ${num ? `dodatkem č. ${num}` : 'dodatkem'} ke smlouvě${groupLabel ? ` (skupina „${groupLabel}“)` : ''}`, transferredTo: carrier.id }, user: currentUser })
+        }
+      }
+
+      // 5) Uvolnění odebraných předmětů (jako Ukončit smlouvu)
+      for (const c of removed) {
+        const a = assetOf(c)
+        const otherActive = contracts.some(o => o.id !== c.id && o.assetId === c.assetId && o.status === 'active' && !removed.some(r => r.id === o.id))
+        if (a && !otherActive && !added.some(x => x.asset.id === a.id)) await invoke('update_asset', { id: a.id, asset: { ...a, status: 'free' }, user: currentUser })
+      }
+
+      // 6) Dokument dodatku ke všem dotčeným smlouvám (jeden soubor)
+      if (doc && doc.relatedId) {
+        const linked = [...after.filter(x => x.kind !== 'kept').map(x => x.contract), ...removed]
+        if (groupCreatedFrom) linked.push(kept.find(k => k.contract.id === groupCreatedFrom)?.contract)
+        const seen = new Set()
+        for (const c of linked.filter(Boolean)) {
+          if (seen.has(c.id)) continue
+          seen.add(c.id)
+          await invoke('add_document', { document: { name: doc.name || title, type: 'Dodatek k NS', subject: contractSubject(c, assets) || 'Neznámá firma',
+            ext: doc.ext || 'pdf', relatedId: doc.relatedId, relatedType: 'file', contractLinkId: c.id, contractLinkType: 'contract' }, user: currentUser })
+        }
+      }
+
+      // 7) Záznam do historie nájemní smlouvy
+      const changes = {
+        freq: base.paymentFrequency || 'Měsíčně',
+        groupCreated: !!groupCreatedFrom,
+        before,
+        after: after.map(x => ({ ...snap(x.contract, x.values, x.kind === 'added' ? added.find(ad => ad.asset.id === x.contract.assetId)?.asset : assetOf(x.contract)), kind: x.kind, ...(x.from ? { from: x.from } : {}) })),
+        removed: removed.map(c => c.id),
+        added: addedIds,
+        changed: changedIds,
+        docName: doc?.name || '',
+      }
+      await invoke('add_group_amendment', { amendment: {
+        id: '', groupLabel, tenantId: base.tenantId, number: num, signedDate: signedDate || '', effectiveFrom: effCz,
+        cauceBefore, cauceAfter: target, changes: JSON.stringify(changes), note: (note || '').trim(),
+      }, user: currentUser })
+
+      const [fc, fa, fl, fd, fcs, fg] = await Promise.all([invoke('get_contracts'), invoke('get_assets'), invoke('get_logs'), invoke('get_documents'),
+        invoke('get_cauce_settlements').catch(() => null), invoke('get_group_amendments').catch(() => null)])
+      if (fc) setContracts(fc)
+      if (fa) setAssets(fa)
+      if (fl) setLogs(fl)
+      if (fd) setDocuments(fd)
+      if (Array.isArray(fcs)) setCauceSettlements(fcs)
+      if (Array.isArray(fg)) setGroupAmendments(fg)
+      return true
+    } catch (err) {
+      console.error('applyGroupAmendment error:', err)
+      showToast(`Dodatek se nepodařilo dokončit (${String(err)}). Zkontroluj Smlouvy, případně obnov zálohu.`)
+      try {
+        const [fc, fg] = await Promise.all([invoke('get_contracts'), invoke('get_group_amendments').catch(() => null)])
+        if (fc) setContracts(fc)
+        if (Array.isArray(fg)) setGroupAmendments(fg)
+      } catch { /* ignore */ }
+      return false
+    }
+  }
+
+  // Úprava záznamu dodatku (číslo, podpis, poznámka) a smazání záznamu – smlouvy ani dodatky prostorů se nemění
+  const updateGroupAmendment = async (g) => {
+    if (guardWrite()) return null
+    try {
+      const saved = await invoke('update_group_amendment', { amendment: g, user: currentUser })
+      if (saved) setGroupAmendments(prev => prev.map(x => x.id === saved.id ? saved : x))
+      return saved
+    } catch (err) { console.error('updateGroupAmendment error:', err); showToast('Záznam dodatku se nepodařilo uložit.'); return null }
+  }
+  const deleteGroupAmendment = async (id) => {
+    if (guardWrite()) return
+    try {
+      await invoke('delete_group_amendment', { id, user: currentUser })
+      setGroupAmendments(prev => prev.filter(x => x.id !== id))
+    } catch (err) { console.error('deleteGroupAmendment error:', err); showToast('Záznam dodatku se nepodařilo smazat.') }
   }
 
   // ─────────────────────────────────────────
@@ -1148,7 +1345,7 @@ export function AppProvider({ children }) {
     addContract, updateContract, deleteContract, archiveContract, renewContracts, changeTenant,
     // CRUD – Platby
     addPayment, updatePayment, updatePaymentAmount, deletePayment, removePayments, confirmAction,
-    cauceSettlements, saveCauceSettlement, deleteCauceSettlement, debtNotes, saveDebtNote, deleteDebtNote, notes, addNote, updateNote, deleteNote, noteSections, addNoteSection, renameNoteSection, deleteNoteSection,
+    cauceSettlements, saveCauceSettlement, deleteCauceSettlement, debtNotes, saveDebtNote, deleteDebtNote, notes, addNote, updateNote, deleteNote, groupAmendments, applyGroupAmendment, updateGroupAmendment, deleteGroupAmendment, noteSections, addNoteSection, renameNoteSection, deleteNoteSection,
     meterReadings, addMeterReading, updateMeterReading, deleteMeterReading,
     floorPlans, saveFloorPlan, deleteFloorPlan,
     contractOrder, saveContractOrder,
