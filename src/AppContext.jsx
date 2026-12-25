@@ -3,7 +3,7 @@ import ConfirmDialog from './ConfirmDialog.jsx'
 import { flushSync } from 'react-dom'
 import { notePaid } from './StatusUI.jsx'
 import { prefersReducedMotion } from './UI.jsx'
-import { parseDate, toCzDate, getEffectiveValuesToday, getEffectiveValuesAt, firmOf, contractSubject, isContractOccupying, hasSuccessor, tenancySince } from './utils.js'
+import { parseDate, toCzDate, getEffectiveValuesToday, getEffectiveValuesAt, firmOf, contractSubject, isContractOccupying, hasSuccessor, tenancySince, autoEndCandidates, autoEndKey } from './utils.js'
 
 const AppContext = createContext()
 
@@ -43,6 +43,7 @@ export function AppProvider({ children }) {
   const [noteSections, setNoteSections] = useState([])         // vlastní sekce poznámek (pod firmou / budovou / sekcí)
   const [notes, setNotes] = useState([])                       // poznámky (záznamy s datem) ke smlouvám a nájemcům
   const [groupAmendments, setGroupAmendments] = useState([])   // dodatky k nájemní smlouvě nad skupinou prostorů (historie)
+  const [autoEnd, setAutoEnd] = useState({ list: [], keep: [] }) // automaticky ukončené smlouvy (app_prefs „auto_ended“)
   const [meterReadings, setMeterReadings] = useState([])       // stavy měřidel ke smlouvám
   const [subjectData, setSubjectData] = useState([])
   const [mainObjects, setMainObjects] = useState([])
@@ -599,6 +600,71 @@ export function AppProvider({ children }) {
       try { const fresh = await invoke('get_contracts'); if (fresh) setContracts(fresh) } catch { /* ignore */ }
       return false
     }
+  }
+
+  // ─────────────────────────────────────────
+  // AUTOMATICKÉ UKONČENÍ – stará smlouva po konci, za kterou už běží nová (autoEndCandidates). Jen admin, 1× po spuštění.
+  // Konec smlouvy se nemění (platby i historie zůstávají). Stav v app_prefs „auto_ended“:
+  // list = ukončené k zobrazení na Dashboardu do „Beru na vědomí“, keep = vrácené zpět (znovu se neukončí).
+  // ─────────────────────────────────────────
+  const autoEndRan = useRef(false)
+  const saveAutoEnd = async (st) => {
+    setAutoEnd(st)
+    await invoke('set_pref', { key: 'auto_ended', value: JSON.stringify(st) })
+  }
+  useEffect(() => {
+    if (loading) return
+    const run = async () => {
+      let st
+      try {
+        const raw = JSON.parse(await invoke('get_pref', { key: 'auto_ended' }) || '{}')
+        st = { list: raw.list || [], keep: raw.keep || [] }
+      } catch (err) { console.error('auto_ended:', err); return } // bez seznamu „neukončovat“ raději nic neměnit
+      setAutoEnd(st)
+      if (isReadOnly || autoEndRan.current) return
+      autoEndRan.current = true
+      const due = autoEndCandidates(contracts, assets, st.keep)
+      if (!due.length) return
+      let done = 0
+      try {
+        await invoke('create_backup')
+        for (const { contract: c, next } of due) {
+          const updated = { ...c, status: 'archived' }
+          await invoke('update_contract', { id: c.id, contract: updated, user: 'Systém' })
+          setContracts(prev => prev.map(x => x.id === c.id ? updated : x))
+          st = { ...st, list: [...st.list.filter(x => x.id !== c.id), { id: c.id, end: c.end, nextId: next.id }] }
+          await saveAutoEnd(st)
+          await invoke('add_log', { user: 'Systém', action: 'Automatické ukončení', module: 'Smlouvy',
+            detail: `Automaticky ukončena smlouva: ${contractLogLabel(c)} (poslední den nájmu ${c.end}), pokračuje nová smlouva od ${next.start}` })
+          done++
+        }
+      } catch (err) {
+        console.error('autoEnd error:', err)
+        showToast(`Automatické ukončení smluv se nepodařilo dokončit (${String(err)}).`)
+      }
+      const freshLogs = await invoke('get_logs').catch(() => null)
+      if (freshLogs) setLogs(freshLogs)
+      if (done) showToast(`⌛ Automaticky ukončeno: ${done} ${done === 1 ? 'smlouva' : done < 5 ? 'smlouvy' : 'smluv'} – přehled je na Dashboardu.`, 'success')
+    }
+    run()
+  }, [loading, isReadOnly])
+
+  const undoAutoEnd = async (id) => {
+    if (guardWrite()) return
+    const c = contracts.find(x => x.id === id)
+    if (!c) return
+    try {
+      const updated = { ...c, status: 'active' }
+      // nejdřív „neukončovat“, až pak obnovit – jinak by ji další spuštění mohlo znovu ukončit
+      await saveAutoEnd({ list: autoEnd.list.filter(x => x.id !== id), keep: [...autoEnd.keep, autoEndKey(c)] })
+      await invoke('update_contract', { id, contract: updated, user: currentUser })
+      setContracts(prev => prev.map(x => x.id === id ? updated : x))
+      logAction('Obnova', 'Smlouvy', `Vráceno automatické ukončení smlouvy: ${contractLogLabel(c)} (konec ${c.end})`)
+    } catch (err) { console.error('undoAutoEnd error:', err); showToast('Smlouvu se nepodařilo vrátit: ' + err) }
+  }
+  const acknowledgeAutoEnded = async () => {
+    if (guardWrite()) return
+    try { await saveAutoEnd({ ...autoEnd, list: [] }) } catch (err) { console.error('acknowledgeAutoEnded error:', err); showToast('Nepodařilo se uložit: ' + err) }
   }
 
   // ─────────────────────────────────────────
@@ -1349,6 +1415,7 @@ export function AppProvider({ children }) {
     meterReadings, addMeterReading, updateMeterReading, deleteMeterReading,
     floorPlans, saveFloorPlan, deleteFloorPlan,
     contractOrder, saveContractOrder,
+    autoEnded: autoEnd.list, undoAutoEnd, acknowledgeAutoEnded,
     // CRUD – Kanban
     addTask, updateTask, deleteTask,
     // CRUD – Revize

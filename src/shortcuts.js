@@ -41,6 +41,15 @@ export const requestContractsFilter = (v) => { pendingContractsFilter = v; windo
 export const peekContractsFilter = () => pendingContractsFilter
 export const clearContractsFilter = () => { pendingContractsFilter = null }
 
+// Akce, kterou má detail smlouvy po otevření rovnou nabídnout (Dashboard → Smlouvy, které skončily): 'end' | 'renew' | 'extend'
+let pendingContractAction = null
+export const requestContractAction = (contractId, action) => { pendingContractAction = { contractId, action } }
+export const takeContractAction = (contractId) => {
+  const a = pendingContractAction
+  pendingContractAction = null
+  return a && a.contractId === contractId ? a.action : null
+}
+
 // 📍 Na půdorysu: předmět ke zvýraznění v Půdorysech (App.jsx zavře detaily a přepne obrazovku, Půdorysy si ho vyzvednou)
 let pendingFloorFocus = null
 export const requestFloorPlanFocus = (assetId) => { pendingFloorFocus = assetId; window.dispatchEvent(new CustomEvent('rf-floorplan-focus', { detail: assetId })) }

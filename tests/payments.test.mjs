@@ -334,3 +334,19 @@ test('budoucí smlouvy předmětu (upcomingAssetContracts): jen nezačaté, podl
   assert.deepEqual(u.shownAssetContracts([f1, f2, f3], 'a-car').map(c => c.id), ['f2', 'f3'])
   assert.deepEqual(u.upcomingAssetContracts([old, mk('x', '1. 1. 2027', '', 'archived')], 'a-car'), [])
 })
+test('automatické ukončení: jen propadlá smlouva, za kterou už běží nová', () => {
+  const as = [{ id: 'flat', type: 'residential' }, { id: 'car', type: 'vehicle' }]
+  const mk = (id, assetId, tenantId, start, end = '', status = 'active') => ({ ...base, id, assetId, tenantId, start, end, status, rent: 1000 })
+  const ids = (cs, keep) => u.autoEndCandidates(cs, as, keep).map(x => `${x.contract.id}>${x.next.id}`)
+  const old = mk('old', 'flat', 't1', '1. 1. 2025', '30. 9. 2026')
+  assert.deepEqual(ids([old]), [])                                                        // nic nenavazuje → propadlá, čeká
+  assert.deepEqual(u.expiredContracts([old]).map(c => c.id), ['old'])
+  assert.deepEqual(ids([old, mk('n', 'flat', 't1', '1. 10. 2026')]), ['old>n'])
+  assert.deepEqual(ids([old, mk('n', 'flat', 't2', '1. 10. 2026')]), ['old>n'])           // byt: i nový nájemce
+  assert.deepEqual(ids([old, mk('n', 'flat', 't1', '1. 11. 2026')]), [])                  // nová ještě neběží
+  assert.deepEqual(ids([old, mk('n', 'flat', 't1', '1. 10. 2026')], ['old|30. 9. 2026']), []) // vrácená zpět
+  assert.deepEqual(ids([mk('last', 'flat', 't1', '1. 1. 2025', '16. 10. 2026'), mk('n', 'flat', 't1', '16. 10. 2026')]), []) // poslední den ještě platí
+  const car = mk('car', 'car', 't1', '1. 1. 2025', '30. 9. 2026')
+  assert.deepEqual(ids([car, mk('n', 'car', 't2', '1. 10. 2026')]), [])                   // auto: jiný nájemce nenahrazuje
+  assert.deepEqual(ids([car, mk('x', 'car', 't2', '1. 10. 2026'), mk('n', 'car', 't1', '1. 10. 2026')]), ['car>n'])
+})

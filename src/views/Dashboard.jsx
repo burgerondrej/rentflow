@@ -6,6 +6,7 @@ import DataCheck, { computeDataChecks, dataCheckAlerts } from '../DataCheck.jsx'
 import { parseDate, PERIOD_LEN, getMonthRent, isContractBillable, isContractInMonth, isContractOccupying, contractSubject, firmColors, firmOf, firmSelection, overdueItems, contractMonthStatus, groupMonthStatus, hasSuccessor } from '../utils.js'
 import { FirmBadge, useObjectFirms } from '../FirmUI.jsx'
 import { CountUp } from '../UI.jsx'
+import EndedContracts from '../EndedContracts.jsx'
 import { buildCalendarEvents, CALENDAR_TYPE_ICON } from './Calendar.jsx'
 
 const MONTHS_LC = ['leden', 'únor', 'březen', 'duben', 'květen', 'červen', 'červenec', 'srpen', 'září', 'říjen', 'listopad', 'prosinec']
@@ -286,6 +287,9 @@ export default function Dashboard({ onNav, onOpen, onOpenDetail }) {
           </div>
         )}
       </div>
+
+      {/* Smlouvy, které skončily – propadlé k rozhodnutí + automaticky ukončené (jen když je co řešit) */}
+      <EndedContracts onOpen={(id) => onOpen && onOpen(id)} />
 
       {/* 1. EXPIRUJÍCÍ SMLOUVY */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16, marginBottom: 32 }}>

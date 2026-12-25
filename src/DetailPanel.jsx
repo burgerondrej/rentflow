@@ -8,7 +8,7 @@ import { GroupAmendmentDialog, GroupAmendmentHistory, amendmentsForContract, ten
 import ChangeTenantDialog from './ChangeTenantDialog.jsx'
 import ContractHistory from './ContractHistory.jsx'
 import DialogShell, { isDialogOpen } from './DialogShell.jsx'
-import { requestFloorPlanFocus } from './shortcuts.js'
+import { requestFloorPlanFocus, takeContractAction } from './shortcuts.js'
 import { ContractTimeline, ContractRentBreakdown } from './ContractInsights.jsx'
 import QuickEditDialog from './QuickEditDialog.jsx'
 import DocumentEditDialog from './DocumentEditDialog.jsx'
@@ -102,6 +102,7 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
   const [renewFor, setRenewFor] = useState(null) // smlouva, ze které se zakládají navazující smlouvy
   const [amendFor, setAmendFor] = useState(null) // dodatek ke smlouvě nad skupinou prostorů (v1.6.3)
   const [changeFor, setChangeFor] = useState(null) // smlouva, u které se mění nájemce (předávka předmětu)
+  const endDialogRef = useRef(null) // otevření okna Ukončit smlouvu (nastavuje renderContract)
   const [saldoPay, setSaldoPay] = useState(null) // { it, amount, date, note } – úhrada dlužného měsíce ze salda
   const [closing, setClosing] = useState(false)
 
@@ -119,6 +120,22 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
   const [editDoc, setEditDoc] = useState(null) // úprava dokumentu (název, kategorie, poznámka)
   const [quickEdit, setQuickEdit] = useState(null) // rychlá úprava jednoho údaje smlouvy (QuickEditDialog)
   const [amendData, setAmendData] = useState({ id: '', effectiveFrom: '', rent: '', deposit: '', depositWater: '', flatFee: '', parking: '', note: '', termOn: false, termFrom: '', termTo: '' })
+  // Detail otevřený z Dashboardu rovnou s akcí (Smlouvy, které skončily)
+  useEffect(() => {
+    if (type !== 'contract' || isReadOnly) return
+    const action = takeContractAction(id)
+    const c = action && contracts.find(x => x.id === id)
+    if (!c) return
+    if (action === 'end' && endDialogRef.current) endDialogRef.current()
+    if (action === 'renew') setRenewFor(c)
+    if (action === 'extend') {
+      const e = parseDate(c.end)
+      const from = e ? new Date(e.getFullYear(), e.getMonth(), e.getDate() + 1).toLocaleDateString('sv-SE') : ''
+      setContractTab('amendments')
+      setAmendData(p => ({ ...p, termOn: true, termFrom: from }))
+      setAmendForm(true)
+    }
+  }, [])
   const [depYear, setDepYear] = useState(() => new Date().getFullYear())
   const [settleEdit, setSettleEdit] = useState(null) // { type: 'doplatek'|'preplatek', amount } – vyúčtování záloh za depYear
 
@@ -1971,6 +1988,53 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
       if (!y || !m || !d) return iso
       return `${parseInt(d)}. ${parseInt(m)}. ${y}`
     }
+    // Ukončení smlouvy (tlačítko dole v Přehledu, nebo rovnou z Dashboardu → Smlouvy, které skončily)
+    const openEndDialog = () => {
+      // Výchozí poslední den nájmu: dnes, nebo dřívější sjednaný konec smlouvy
+      const todayIso = new Date().toLocaleDateString('sv-SE')
+      const endIso = czToIso(c.end)
+      terminateDateRef.current = endIso && endIso < todayIso ? endIso : todayIso
+      const ci = cauceInfo(c, contracts, cauceSettlements)
+      const cauceHeld = ci && ci.status === 'held'
+      cauceChoiceRef.current = { mode: 'return', offset: '' }
+      setConfirmDialog({
+        title: 'Ukončit smlouvu',
+        text: (
+          <div>
+            <div style={{ marginBottom: 12 }}>Smlouva zůstane v Platbách a historii až do posledního dne nájmu včetně. Předmět nájmu se od následujícího dne uvolní.</div>
+            <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text2)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.4px' }}>Poslední den nájmu</label>
+            <input type="date" className="btn" style={{ width: '100%', textAlign: 'left', cursor: 'pointer', boxSizing: 'border-box' }}
+              defaultValue={terminateDateRef.current}
+              onChange={e => { terminateDateRef.current = e.target.value }} />
+            {cauceHeld ? <CauceSettleFields amount={ci.amount} debt={tenantDebtForContract(c, { payments, contracts, assets })}
+              onChange={v => { cauceChoiceRef.current = v }} />
+              : <TenantDebtNotice debt={tenantDebtForContract(c, { payments, contracts, assets })} />}
+            {c.status === 'active' && (
+              <div style={{ marginTop: 14, padding: '10px 12px', background: 'var(--tone-blue-soft)', border: '1px solid var(--tone-blue-border)', borderRadius: 10, fontSize: 12.5, color: 'var(--text2)' }}>
+                Přichází na předmět nový nájemce?
+                <button type="button" className="btn btn-sm btn-tone-blue" style={{ marginLeft: 8, fontWeight: 700 }}
+                  onClick={() => { setConfirmDialog(null); setChangeFor(c) }}>👤 Změna nájemce</button>
+                <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 4 }}>Ukončí tuto smlouvu a rovnou založí smlouvu novému nájemci.</div>
+              </div>
+            )}
+          </div>
+        ),
+        okLabel: 'Ukončit smlouvu',
+        onOk: () => {
+          const iso = terminateDateRef.current
+          if (!iso) { showToast('Zadejte poslední den nájmu.', 'warning'); return }
+          const startIso = czToIso(c.start)
+          if (startIso && iso < startIso) { showToast('Poslední den nájmu je před začátkem smlouvy.', 'warning'); return }
+          archiveContract(id, isoToCz(iso))
+          if (cauceHeld) {
+            const st = settlementFromChoice(c.id, ci.amount, cauceChoiceRef.current, isoToCz(iso))
+            if (st) saveCauceSettlement(st)
+          }
+          onClose()
+        },
+      })
+    }
+    endDialogRef.current = openEndDialog
 
     const subtractMonthsFromDate = (czDate, months) => {
       const parts = czDate.split('.').map(p => p.trim())
@@ -3425,51 +3489,7 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
           <button
             className="btn btn-sm btn-tone-amber"
             style={{ flex: 1 }}
-            onClick={() => {
-              // Výchozí poslední den nájmu: dnes, nebo dřívější sjednaný konec smlouvy
-              const todayIso = new Date().toLocaleDateString('sv-SE')
-              const endIso = czToIso(c.end)
-              terminateDateRef.current = endIso && endIso < todayIso ? endIso : todayIso
-              const ci = cauceInfo(c, contracts, cauceSettlements)
-              const cauceHeld = ci && ci.status === 'held'
-              cauceChoiceRef.current = { mode: 'return', offset: '' }
-              setConfirmDialog({
-                title: 'Ukončit smlouvu',
-                text: (
-                  <div>
-                    <div style={{ marginBottom: 12 }}>Smlouva zůstane v Platbách a historii až do posledního dne nájmu včetně. Předmět nájmu se od následujícího dne uvolní.</div>
-                    <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text2)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.4px' }}>Poslední den nájmu</label>
-                    <input type="date" className="btn" style={{ width: '100%', textAlign: 'left', cursor: 'pointer', boxSizing: 'border-box' }}
-                      defaultValue={terminateDateRef.current}
-                      onChange={e => { terminateDateRef.current = e.target.value }} />
-                    {cauceHeld ? <CauceSettleFields amount={ci.amount} debt={tenantDebtForContract(c, { payments, contracts, assets })}
-                      onChange={v => { cauceChoiceRef.current = v }} />
-                      : <TenantDebtNotice debt={tenantDebtForContract(c, { payments, contracts, assets })} />}
-                    {c.status === 'active' && (
-                      <div style={{ marginTop: 14, padding: '10px 12px', background: 'var(--tone-blue-soft)', border: '1px solid var(--tone-blue-border)', borderRadius: 10, fontSize: 12.5, color: 'var(--text2)' }}>
-                        Přichází na předmět nový nájemce?
-                        <button type="button" className="btn btn-sm btn-tone-blue" style={{ marginLeft: 8, fontWeight: 700 }}
-                          onClick={() => { setConfirmDialog(null); setChangeFor(c) }}>👤 Změna nájemce</button>
-                        <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 4 }}>Ukončí tuto smlouvu a rovnou založí smlouvu novému nájemci.</div>
-                      </div>
-                    )}
-                  </div>
-                ),
-                okLabel: 'Ukončit smlouvu',
-                onOk: () => {
-                  const iso = terminateDateRef.current
-                  if (!iso) { showToast('Zadejte poslední den nájmu.', 'warning'); return }
-                  const startIso = czToIso(c.start)
-                  if (startIso && iso < startIso) { showToast('Poslední den nájmu je před začátkem smlouvy.', 'warning'); return }
-                  archiveContract(id, isoToCz(iso))
-                  if (cauceHeld) {
-                    const st = settlementFromChoice(c.id, ci.amount, cauceChoiceRef.current, isoToCz(iso))
-                    if (st) saveCauceSettlement(st)
-                  }
-                  onClose()
-                },
-              })
-            }}
+            onClick={openEndDialog}
           >
             📦 Ukončit smlouvu
           </button>

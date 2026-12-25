@@ -3,7 +3,7 @@ import { useApp } from './AppContext.jsx'
 import { EmptyState } from './UI.jsx'
 import { prettyLogDetail } from './utils.js'
 
-const ACTION_TONE = { 'Přidání': 'green', 'Úprava': 'blue', 'Smazání': 'red', 'Archivace': 'amber', 'Obnova': 'violet', 'Automatické prodloužení': 'violet' }
+const ACTION_TONE = { 'Přidání': 'green', 'Úprava': 'blue', 'Smazání': 'red', 'Archivace': 'amber', 'Obnova': 'violet', 'Automatické prodloužení': 'violet', 'Automatické ukončení': 'amber' }
 
 /**
  * Historie změn smlouvy – záznamy z historie změn (logs), které se týkají smlouvy:

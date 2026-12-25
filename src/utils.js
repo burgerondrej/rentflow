@@ -411,6 +411,39 @@ export function hasSuccessor(c, contracts = [], sameTenant = false) {
 }
 
 /**
+ * Nejbližší smlouva, která nahrazuje c (null = nic nenavazuje). Jako hasSuccessor, ale jen aktivní a u předmětů, kde může být
+ * víc nájemců současně (OWN_SUBJECT_TYPES), jen TÉHOŽ nájemce – smlouva jiného nájemce tam c nenahrazuje.
+ */
+export function nextContractOf(c, contracts = [], assets = []) {
+  const s = parseDate(c.start), e = parseDate(c.end)
+  if (!s || !e) return null
+  const type = assets.find(a => a.id === c.assetId)?.type
+  const sameTenant = !type || OWN_SUBJECT_TYPES.includes(type)
+  return contracts.filter(o => {
+    const os = parseDate(o.start)
+    return o.id !== c.id && o.assetId === c.assetId && o.status === 'active' && os && os > s && os >= e && (!sameTenant || o.tenantId === c.tenantId)
+  }).sort((a, b) => parseDate(a.start) - parseDate(b.start))[0] || null
+}
+
+/** Propadlé smlouvy: aktivní, ale poslední den nájmu už minul. Od nejstaršího konce. */
+export function expiredContracts(contracts = []) {
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  return contracts.filter(c => { const e = parseDate(c.end); return c.status === 'active' && e && e < today })
+    .sort((a, b) => parseDate(a.end) - parseDate(b.end))
+}
+
+/** Klíč „neukončovat automaticky“ (smlouva vrácená uživatelem zpět) – platí jen pro tento konec smlouvy. */
+export const autoEndKey = (c) => `${c.id}|${c.end}`
+
+/** Smlouvy k automatickému ukončení: propadlé, za které už běží nová (nextContractOf se začátkem ≤ dnes). [{ contract, next }] */
+export function autoEndCandidates(contracts = [], assets = [], keep = []) {
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  return expiredContracts(contracts).filter(c => !keep.includes(autoEndKey(c)))
+    .map(contract => ({ contract, next: nextContractOf(contract, contracts, assets) }))
+    .filter(x => x.next && parseDate(x.next.start) <= today)
+}
+
+/**
  * Všechny smlouvy, které na předmětu platí DNES (souběžné smlouvy více nájemců); navazující od budoucna ne.
  * Když dnes neplatí žádná, nejbližší budoucí (jako currentPerAsset).
  */
