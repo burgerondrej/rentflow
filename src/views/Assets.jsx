@@ -1,7 +1,8 @@
 import React, { useState, useRef } from 'react'
 import { useApp } from '../AppContext.jsx'
 import AssetForm from '../AssetForm.jsx'
-import { getCurrentAssetContract, currentAssetContracts, isContractOccupying, parseDate, selectionMatches, firmOf, firmColors, assetTypeStyle, getEffectiveValuesToday, contractShowsVat, assetFreeSince } from '../utils.js'
+import { UpcomingLine } from '../UpcomingContracts.jsx'
+import { getCurrentAssetContract, shownAssetContracts, isContractOccupying, parseDate, selectionMatches, firmOf, firmColors, assetTypeStyle, getEffectiveValuesToday, contractShowsVat, assetFreeSince, isUpcomingContract } from '../utils.js'
 import { FirmBadge } from '../FirmUI.jsx'
 import { StatusPill } from '../StatusUI.jsx'
 import { partiesLabel } from '../UI.jsx'
@@ -99,7 +100,7 @@ export default function Assets({ type, activeSubject, onOpen }) {
     const currentTenant = activeContract ? tenants.find(t => t.id === activeContract.tenantId) : null
     const isFree = !activeContract && asset.status !== 'occupied'
     // Souběžné smlouvy více nájemců na jednom předmětu (např. Ostatní)
-    const curList = currentAssetContracts(contracts, asset.id)
+    const curList = shownAssetContracts(contracts, asset.id)
     const multi = curList.length > 1
 
     // Barvy a ikona typu – jedna sada pro celou aplikaci (styles.css)
@@ -156,7 +157,7 @@ export default function Assets({ type, activeSubject, onOpen }) {
           )}
           {/* Nájemce / volné */}
           <div style={{ padding: '9px 12px', background: 'var(--bg)', borderRadius: 10, border: `1.5px solid ${cardBorder}` }}>
-            <div style={{ fontSize: 10, color: accentColor, textTransform: 'uppercase', fontWeight: 800, letterSpacing: '0.6px', marginBottom: 2 }}>{isFree ? 'Stav' : multi ? partiesLabel(curList.length, conf.tenantLabel) : conf.tenantLabel}</div>
+            <div style={{ fontSize: 10, color: accentColor, textTransform: 'uppercase', fontWeight: 800, letterSpacing: '0.6px', marginBottom: 2 }}>{isFree ? 'Stav' : multi ? partiesLabel(curList.length, conf.tenantLabel) : conf.tenantLabel}{activeContract && isUpcomingContract(activeContract) && <StatusPill kind="upcoming" size="sm" style={{ marginLeft: 8, textTransform: 'none' }} />}</div>
             {multi ? curList.map(c => (
               <div key={c.id} style={{ fontSize: 14.5, fontWeight: 800, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.4 }}>
                 {tenants.find(t => t.id === c.tenantId)?.name || 'Neznámý'}
@@ -231,6 +232,7 @@ export default function Assets({ type, activeSubject, onOpen }) {
               </div>
             )
           })()}
+          <UpcomingLine assetId={asset.id} borderColor={cardBorder} />
         </div>
       </div>
     )

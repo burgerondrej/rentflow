@@ -418,6 +418,31 @@ export function currentAssetContracts(contracts = [], assetId) {
   return currentPerAsset((contracts || []).filter(c => c.assetId === assetId && isContractOccupying(c)))
 }
 
+/** Budoucí smlouva = platná (aktivní / ukončená s budoucím koncem), ale začátek teprve přijde. */
+export function isUpcomingContract(c) {
+  if (!isContractOccupying(c)) return false
+  const s = parseDate(c.start)
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  return !!s && s > today
+}
+
+/**
+ * Smlouvy k zobrazení na předmětu: dnes platné; když dnes neplatí žádná, všechny budoucí se stejným nejbližším začátkem
+ * (currentAssetContracts by z nich ukázal jen jednu). Jen pro zobrazení, do výpočtů nevstupuje.
+ */
+export function shownAssetContracts(contracts = [], assetId) {
+  const cur = currentAssetContracts(contracts, assetId)
+  if (cur.length !== 1 || !isUpcomingContract(cur[0])) return cur
+  const first = parseDate(cur[0].start).getTime()
+  return upcomingAssetContracts(contracts, assetId).filter(c => parseDate(c.start).getTime() === first)
+}
+
+/** Budoucí smlouvy předmětu od nejbližšího začátku. */
+export function upcomingAssetContracts(contracts = [], assetId) {
+  return (contracts || []).filter(c => c.assetId === assetId && isUpcomingContract(c))
+    .sort((a, b) => parseDate(a.start) - parseDate(b.start))
+}
+
 /**
  * Od kdy reálně trvá nájem („D. M. RRRR“ nebo ''): zapsané „V nájmu od“, jinak nejstarší začátek smluv téhož nájemce
  * na předmětu (i přes navazující smlouvy). Jen evidence – platby ani splatnost z toho nic nepočítají.

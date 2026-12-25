@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useApp } from './AppContext.jsx'
 import { NotesSection, notesOf } from './NotesUI.jsx'
-import { currentTerm, getEffectiveValuesToday, getCurrentAssetContract, currentAssetContracts, ASSET_TYPES, assetTypeOfSection, getMonthRent, getPeriodMonthKeys, firmOf, firmColors, tenantRentsByFirm, contractSubject, isContractBillable, isContractInMonth, isContractOccupying, assetTypeStyle, parseDate, overdueDays, tenantSaldo, depositMonths, getLastPayDate, setLastPayDate, todayIso, contractMonthStatus, groupMonthStatus, getMonthDeposits, PERIOD_LEN, DUE_PREPAID, dueDateFor, tenantPaymentDiscipline, getEffectiveValuesAt, tenancySince, rentIncreaseLock, contractDebt, contractVatPayer, contractShowsVat, CONTRACT_ONLY_TYPES, assetFreeSince } from './utils.js'
+import { currentTerm, getEffectiveValuesToday, getCurrentAssetContract, shownAssetContracts, ASSET_TYPES, assetTypeOfSection, getMonthRent, getPeriodMonthKeys, firmOf, firmColors, tenantRentsByFirm, contractSubject, isContractBillable, isContractInMonth, isContractOccupying, assetTypeStyle, parseDate, overdueDays, tenantSaldo, depositMonths, getLastPayDate, setLastPayDate, todayIso, contractMonthStatus, groupMonthStatus, getMonthDeposits, PERIOD_LEN, DUE_PREPAID, dueDateFor, tenantPaymentDiscipline, getEffectiveValuesAt, tenancySince, rentIncreaseLock, contractDebt, contractVatPayer, contractShowsVat, CONTRACT_ONLY_TYPES, assetFreeSince, isUpcomingContract } from './utils.js'
 import ConfirmDialog from './ConfirmDialog.jsx'
 import RenewContractsDialog from './RenewContractsDialog.jsx'
 import { GroupAmendmentDialog, GroupAmendmentHistory, amendmentsForContract, tenantAmendmentGroups } from './GroupAmendmentUI.jsx'
@@ -14,6 +14,7 @@ import QuickEditDialog from './QuickEditDialog.jsx'
 import DocumentEditDialog from './DocumentEditDialog.jsx'
 import { SectionHeader, Segmented, EmptyState, PayAmountHint, partiesLabel, prefersReducedMotion } from './UI.jsx'
 import TenantTimeline from './TenantTimeline.jsx'
+import { AssetContractsSection } from './UpcomingContracts.jsx'
 import AssetRentHistory from './AssetRentHistory.jsx'
 import { FirmBadge, FirmRentSummary } from './FirmUI.jsx'
 import { open as dialogOpen } from '@tauri-apps/api/dialog'
@@ -1453,8 +1454,9 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
     const activeContract = getCurrentAssetContract(contracts, id)
     const currentTenant = activeContract ? tenants.find(t => t.id === activeContract.tenantId) : null
     // Souběžné smlouvy více nájemců na jednom předmětu (např. Ostatní)
-    const curList = currentAssetContracts(contracts, id)
+    const curList = shownAssetContracts(contracts, id)
     const multiCur = curList.length > 1
+    const hasUpcoming = contracts.some(c => c.assetId === id && isUpcomingContract(c))
     const partyWord = a.type === 'ostatni' ? 'Smluvní strana' : (a.type === 'ads' || a.type === 'parking') ? 'Klient' : 'Nájemce'
     const curRent = (c) => { if (c.paymentFrequency === 'Zahrnuto v nájemném') return 0; const ev = getEffectiveValuesToday(c); return ev.rent + ev.parking + ev.flatFee }
     // Cena s DPH (jen smlouvy, kde pronajímatel účtuje DPH – contractShowsVat)
@@ -1824,30 +1826,16 @@ export default function DetailPanel({ type, id, onClose, onCloseAll, onOpen, ini
           )
         })()}
 
-        {/* Víc souběžných smluv – seznam, klik = detail smlouvy */}
-        {multiCur && (
-        <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden', marginBottom: 16 }}>
-          <SectionHeader icon="👥" tone="blue" title={`Platné smlouvy (${curList.length})`} />
-          {curList.map((c, i) => {
-            const t = tenants.find(x => x.id === c.tenantId)
-            return (
-              <div key={c.id} onClick={() => onOpen('contract', c.id)}
-                style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr) auto auto', gap: 12, alignItems: 'center', padding: '10px 16px', cursor: 'pointer', borderTop: i ? '1px solid var(--border)' : 'none' }}>
-                <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t?.name || 'Neznámý'}</span>
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text2)', whiteSpace: 'nowrap' }}>{c.end ? `do ${c.end}` : 'na dobu neurčitou'}</span>
-                <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--text)', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                  {c.paymentFrequency === 'Zahrnuto v nájemném' ? 'zahrnuto' : `${curRent(c).toLocaleString('cs-CZ')} Kč`}
-                  {curVat(c) && curRent(c) > 0 && <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--price-brutto)' }}>{fmtVat(curRent(c))}</div>}
-                </span>
-                <span style={{ fontSize: 14, fontWeight: 800, color: 'var(--accent)' }}>›</span>
-              </div>
-            )
-          })}
-        </div>
+        {/* Víc smluv (souběžné nebo už zadané budoucí) – jeden seznam se štítkem Aktivní / Budoucí */}
+        {(multiCur || hasUpcoming) && (
+          <AssetContractsSection assetId={a.id} onOpen={onOpen}
+            actions={!isReadOnly && !multiCur && activeContract?.status === 'active' && !isUpcomingContract(activeContract) && (
+              <button className="btn btn-sm btn-tone-blue" onClick={() => setChangeFor(activeContract)}>👤 Změna nájemce</button>
+            )} />
         )}
 
         {/* Aktuální nájemce */}
-        {!multiCur && (
+        {!multiCur && !hasUpcoming && (
         <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden', marginBottom: 16 }}>
           <SectionHeader icon="👤" tone="blue" title="Aktuální nájemce"
             actions={!isReadOnly && activeContract && activeContract.status === 'active' && (

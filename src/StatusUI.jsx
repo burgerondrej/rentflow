@@ -1,5 +1,5 @@
 import React from 'react'
-import { parseDate, isEndingArchived } from './utils.js'
+import { parseDate, isEndingArchived, isUpcomingContract } from './utils.js'
 
 // ─────────────────────────────────────────
 // JEDNOTNÝ SLOVNÍK STAVŮ – stejné štítky v celé aplikaci
@@ -12,6 +12,7 @@ export const STATUS = {
   unpaid:     { color: '#DC2626', label: '✕ Neuhrazeno' },
   // smlouvy
   active:     { color: '#16A34A', label: 'Aktivní' },
+  upcoming:   { color: '#2563EB', label: 'Budoucí' },
   ending:     { color: '#D97706', label: 'Končí brzy' },
   expired:    { color: '#DC2626', label: 'Propadlá' },
   ended:      { color: '#6B7280', label: 'Ukončeno' },
@@ -50,9 +51,10 @@ export function StatusPill({ kind, text, size = 'md', title, style }) {
   )
 }
 
-/** Stav smlouvy pro štítek: { kind, text } – Aktivní / Končí za N dní / Propadlá / Končí <datum> / Ukončeno. */
+/** Stav smlouvy pro štítek: { kind, text } – Budoucí / Aktivní / Končí za N dní / Propadlá / Končí <datum> / Ukončeno. */
 export function contractStatus(c, soonDays = 60) {
   if (!c) return { kind: 'ended', text: 'Ukončeno' }
+  if (isUpcomingContract(c)) return { kind: 'upcoming', text: 'Budoucí' }
   if (c.status !== 'active') {
     return isEndingArchived(c) ? { kind: 'ending', text: `Končí ${c.end}` } : { kind: 'ended', text: 'Ukončeno' }
   }

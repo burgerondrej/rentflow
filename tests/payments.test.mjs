@@ -320,3 +320,17 @@ test('aktuální období smlouvy: poslední prodloužení dodatkem, které už z
   const raise = { ...base, start: '1. 1. 2024', rent: 10000, amendments: [am('1. 9. 2026', '1. 9. 2026', '31. 8. 2029', 11000)] }
   assert.equal(u.rentIncreaseLock(raise)?.until, '1. 9. 2027')
 })
+test('budoucí smlouvy předmětu (upcomingAssetContracts): jen nezačaté, podle začátku', () => {
+  const mk = (id, start, end = '', status = 'active') => ({ ...base, id, assetId: 'a-car', tenantId: id, start, end, status, rent: 1000 })
+  const old = mk('old', '1. 9. 2023', '31. 12. 2026')
+  const f1 = mk('f1', '1. 2. 2027'), f2 = mk('f2', '1. 1. 2027')
+  assert.deepEqual(u.upcomingAssetContracts([old, f1, f2], 'a-car').map(c => c.id), ['f2', 'f1'])
+  assert.deepEqual(u.upcomingAssetContracts([f1, f2], 'a-car').map(c => c.id), ['f2', 'f1'])
+  assert.deepEqual(u.upcomingAssetContracts([f1], 'a-car').map(c => c.id), ['f1'])
+  assert.deepEqual(u.upcomingAssetContracts([old], 'a-car'), [])
+  // zobrazení: dnes platná má přednost; jinak všechny s nejbližším začátkem
+  const f3 = mk('f3', '1. 1. 2027')
+  assert.deepEqual(u.shownAssetContracts([old, f1, f2], 'a-car').map(c => c.id), ['old'])
+  assert.deepEqual(u.shownAssetContracts([f1, f2, f3], 'a-car').map(c => c.id), ['f2', 'f3'])
+  assert.deepEqual(u.upcomingAssetContracts([old, mk('x', '1. 1. 2027', '', 'archived')], 'a-car'), [])
+})
